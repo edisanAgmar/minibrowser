@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.KeyEvent
@@ -82,8 +83,18 @@ class MainActivity : Activity() {
         "rubiconproject.com", "openx.net", "amazon-adsystem.com",
         "moatads.com", "scorecardresearch.com", "yandex.ru", "hotjar.com",
         "clickadu.com", "hilltopads.net", "richpush.co", "monetag.com",
-        "a-ads.com", "ad-maven.com", "admaven.com", "bidvertiser.com"
+        "a-ads.com", "ad-maven.com", "admaven.com", "bidvertiser.com",
+        "tilozanu.com"
     )
+
+    private fun sameSite(a: String?, b: String?): Boolean {
+        if (a == null || b == null) return false
+        fun root(h: String): String {
+            val p = h.lowercase().split(".")
+            return if (p.size >= 2) p.takeLast(2).joinToString(".") else h.lowercase()
+        }
+        return root(a) == root(b)
+    }
 
     private fun isBlocked(host: String?): Boolean {
         if (host == null) return false
@@ -188,7 +199,18 @@ class MainActivity : Activity() {
                     val uri = request.url
                     // Bloquear esquemas raros (intent://, market://) y dominios de anuncios
                     if (uri.scheme != "http" && uri.scheme != "https") return true
-                    return isBlocked(uri.host)
+                    if (isBlocked(uri.host)) return true
+
+                    // Bloquear saltos automáticos a OTRO sitio que tú no pediste
+                    if (request.isForMainFrame) {
+                        val current = android.net.Uri.parse(view.url ?: "").host
+                        val differentSite = current != null && !sameSite(current, uri.host)
+                        val autoRedirect = Build.VERSION.SDK_INT >= 24 && request.isRedirect
+                        if (differentSite && (!request.hasGesture() || autoRedirect)) {
+                            return true
+                        }
+                    }
+                    return false
                 }
 
                 override fun shouldInterceptRequest(
