@@ -5,22 +5,28 @@ import android.app.Activity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.text.InputType
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -28,32 +34,16 @@ import android.widget.Toast
 import java.io.ByteArrayInputStream
 
 /*
- * ===== SETUP =====
- * 1. Android Studio -> New Project -> "Empty Views Activity" (Kotlin).
- *    Package: com.example.minibrowser. Reemplaza MainActivity.kt con este archivo.
- *
- * 2. AndroidManifest.xml (dentro de <manifest>, antes de <application>):
- *      <uses-permission android:name="android.permission.INTERNET" />
- *      <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
- *      <uses-feature android:name="android.software.leanback" android:required="false" />
- *    En <application> agrega: android:usesCleartextTraffic="true"
- *    En el <intent-filter> de MainActivity, junto a LAUNCHER, agrega:
- *      <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
- *
- * 3. Fire TV: Opciones de desarrollador > Depuración ADB, luego
- *    adb connect IP_DEL_FIRETV y Run en Android Studio.
- *
  * ===== CONTROLES EN FIRE TV =====
- *  Flechas      : mover el cursor (acelera si mantienes presionado)
- *  Flecha en el borde de la pantalla : scroll de la página
- *  Seleccionar  : clic donde está el cursor
- *  Menú (≡)     : ir a la barra de URL
- *  Play/Pausa   : activar/desactivar el cursor
- *  Atrás        : retroceder en el historial
- *  Rebobinar / Adelantar : atrás / adelante
+ *  Flechas       : mover el cursor (acelera si mantienes presionado)
+ *  Seleccionar   : clic donde está el cursor (también en la barra y botones de arriba)
+ *  Flecha arriba al inicio de la página : el cursor sube a la barra de direcciones
+ *  Menú (≡)      : ir a la barra de direcciones y abrir el teclado
+ *  Play/Pausa    : activar/desactivar el cursor
+ *  Atrás         : retroceder en el historial (o salir de pantalla completa)
  */
 
-/** Cursor circular dibujado encima del WebView */
+/** Cursor circular dibujado encima de toda la pantalla */
 class CursorView(context: Context) : View(context) {
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -73,6 +63,20 @@ class MainActivity : Activity() {
     private lateinit var webView: WebView
     private lateinit var urlBar: EditText
     private lateinit var cursor: CursorView
+    private lateinit var outer: FrameLayout
+    private lateinit var rootLayout: LinearLayout
+    private lateinit var fullscreenContainer: FrameLayout
+
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+    private var cursorOn = false
+    private var cx = 0f
+    private var cy = 0f
+    private var density = 1f
+
+    // Desde buscadores sí se permite saltar a otro sitio
+    private val searchEngines = setOf("google.com", "bing.com", "duckduckgo.com", "yahoo.com")
 
     // Dominios de anuncios y rastreadores que se bloquean (puedes agregar más)
     private val blockedHosts = setOf(
@@ -89,13 +93,14 @@ class MainActivity : Activity() {
         "tilozanu.com"
     )
 
+    private fun rootDomain(h: String): String {
+        val p = h.lowercase().split(".")
+        return if (p.size >= 2) p.takeLast(2).joinToString(".") else h.lowercase()
+    }
+
     private fun sameSite(a: String?, b: String?): Boolean {
         if (a == null || b == null) return false
-        fun root(h: String): String {
-            val p = h.lowercase().split(".")
-            return if (p.size >= 2) p.takeLast(2).joinToString(".") else h.lowercase()
-        }
-        return root(a) == root(b)
+        return rootDomain(a) == rootDomain(b)
     }
 
     private fun isBlocked(host: String?): Boolean {
@@ -104,16 +109,14 @@ class MainActivity : Activity() {
         return blockedHosts.any { h == it || h.endsWith(".$it") }
     }
 
-    // Oculta banners y cajas de anuncios comunes dentro de la página
+    // Oculta banners y elimina ventanas superpuestas falsas
     private val hideAdsJs = """
         (function() {
           if (window.__adkill) return;
           window.__adkill = true;
 
-          // 1) Bloquear window.open desde scripts
           try { window.open = function() { return null; }; } catch (e) {}
 
-          // 2) Ocultar banners de anuncios comunes
           try {
             var css = '[id*="google_ads"],[id^="ad-"],[id^="ad_"],[class*="adsbygoogle"],' +
               'ins.adsbygoogle,[class*="ad-banner"],[class*="ad-container"],' +
@@ -124,7 +127,6 @@ class MainActivity : Activity() {
             (document.head || document.documentElement).appendChild(st);
           } catch (e) {}
 
-          // 3) Eliminar ventanas superpuestas falsas ("No soy un robot", notificaciones, etc.)
           var re = /robot|notificaci|i am not|i'm not|verifica que|verify you/i;
 
           function clean() {
@@ -163,32 +165,56 @@ class MainActivity : Activity() {
         })();
     """.trimIndent()
 
-    private var customView: View? = null
-    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
-    private lateinit var fullscreenContainer: FrameLayout
-
-    private var cursorOn = false
-    private var cx = 0f
-    private var cy = 0f
-    private var density = 1f
-
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         density = resources.displayMetrics.density
 
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        fun dp(v: Int): Int = (v * density).toInt()
 
+        fun makeButton(label: String, action: () -> Unit): Button {
+            return Button(this).apply {
+                text = label
+                textSize = 16f
+                isAllCaps = false
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(12), 0, dp(12), 0)
+                setOnClickListener { action() }
+            }
+        }
+
+        rootLayout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        // --- Fila 1: barra de direcciones + botón Ir ---
         urlBar = EditText(this).apply {
             hint = "Escribe una URL o busca en Google"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             setSingleLine()
+            textSize = 16f
             imeOptions = EditorInfo.IME_ACTION_GO
             setOnEditorActionListener { _, _, _ ->
-                load(text.toString())
-                webView.requestFocus()
+                goFromBar()
                 true
             }
         }
+        val urlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        urlRow.addView(urlBar, LinearLayout.LayoutParams(0, wrap, 1f))
+        urlRow.addView(makeButton("Ir") { goFromBar() },
+            LinearLayout.LayoutParams(wrap, wrap))
+
+        // --- Fila 2: botones de navegación ---
+        val navRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnLp = { LinearLayout.LayoutParams(0, wrap, 1f) }
+        navRow.addView(makeButton("Atrás") { if (webView.canGoBack()) webView.goBack() }, btnLp())
+        navRow.addView(makeButton("Adelante") { if (webView.canGoForward()) webView.goForward() }, btnLp())
+        navRow.addView(makeButton("Recargar") { webView.reload() }, btnLp())
+        navRow.addView(makeButton("Inicio") { load("https://www.google.com") }, btnLp())
 
         webView = WebView(this).apply {
             settings.javaScriptEnabled = true
@@ -198,25 +224,35 @@ class MainActivity : Activity() {
             // Bloquear ventanas emergentes
             settings.javaScriptCanOpenWindowsAutomatically = false
             settings.setSupportMultipleWindows(false)
+
             webViewClient = object : WebViewClient() {
+                // Android 7+
                 override fun shouldOverrideUrlLoading(
                     view: WebView, request: WebResourceRequest
                 ): Boolean {
                     val uri = request.url
-                    // Bloquear esquemas raros (intent://, market://) y dominios de anuncios
                     if (uri.scheme != "http" && uri.scheme != "https") return true
                     if (isBlocked(uri.host)) return true
 
-                    // Bloquear saltos automáticos a OTRO sitio que tú no pediste
+                    // Bloquear saltos automáticos a OTRO sitio (excepto desde buscadores)
                     if (request.isForMainFrame) {
-                        val current = android.net.Uri.parse(view.url ?: "").host
+                        val current = Uri.parse(view.url ?: "").host
                         val differentSite = current != null && !sameSite(current, uri.host)
+                        val fromSearch = current != null && searchEngines.contains(rootDomain(current))
                         val autoRedirect = Build.VERSION.SDK_INT >= 24 && request.isRedirect
-                        if (differentSite && (!request.hasGesture() || autoRedirect)) {
+                        if (differentSite && !fromSearch && (!request.hasGesture() || autoRedirect)) {
                             return true
                         }
                     }
                     return false
+                }
+
+                // Android 5 y 6
+                @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+                override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+                    val uri = Uri.parse(url)
+                    if (uri.scheme != "http" && uri.scheme != "https") return true
+                    return isBlocked(uri.host)
                 }
 
                 override fun shouldInterceptRequest(
@@ -230,8 +266,9 @@ class MainActivity : Activity() {
                     return null
                 }
 
-                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                     super.onPageStarted(view, url, favicon)
+                    if (!urlBar.hasFocus()) urlBar.setText(url)
                     view.evaluateJavascript(hideAdsJs, null)
                 }
 
@@ -241,10 +278,11 @@ class MainActivity : Activity() {
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
-                    urlBar.setText(url)
+                    if (!urlBar.hasFocus()) urlBar.setText(url)
                     view.evaluateJavascript(hideAdsJs, null)
                 }
             }
+
             // Pantalla completa para videos
             webChromeClient = object : WebChromeClient() {
                 override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -259,33 +297,27 @@ class MainActivity : Activity() {
             isFocusableInTouchMode = true
         }
 
+        rootLayout.addView(urlRow, LinearLayout.LayoutParams(match, wrap))
+        rootLayout.addView(navRow, LinearLayout.LayoutParams(match, wrap))
+        rootLayout.addView(webView, LinearLayout.LayoutParams(match, 0, 1f))
+
+        // El cursor vive encima de TODA la pantalla (barra, botones y página)
         cursor = CursorView(this).apply { visibility = View.GONE }
-        val size = (28 * density).toInt()
 
-        val frame = FrameLayout(this)
-        frame.addView(webView, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        frame.addView(cursor, FrameLayout.LayoutParams(size, size))
-
-        root.addView(urlBar, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(frame, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
         }
-        val outer = FrameLayout(this)
-        outer.addView(root, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        outer.addView(fullscreenContainer, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        outer = FrameLayout(this)
+        outer.addView(rootLayout, FrameLayout.LayoutParams(match, match))
+        outer.addView(cursor, FrameLayout.LayoutParams(dp(28), dp(28)))
+        outer.addView(fullscreenContainer, FrameLayout.LayoutParams(match, match))
         setContentView(outer)
 
-        // Centrar el cursor cuando el layout esté listo
-        frame.post {
-            cx = webView.width / 2f
-            cy = webView.height / 2f
+        outer.post {
+            cx = outer.width / 2f
+            cy = outer.height / 2f
             // Cursor activado por defecto en dispositivos sin pantalla táctil (Fire TV)
             val noTouch = !packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
             setCursor(noTouch)
@@ -293,6 +325,21 @@ class MainActivity : Activity() {
 
         if (savedInstanceState != null) webView.restoreState(savedInstanceState)
         else load("https://www.google.com")
+    }
+
+    private fun imm(): InputMethodManager =
+        getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+
+    private fun goFromBar() {
+        load(urlBar.text.toString())
+        imm().hideSoftInputFromWindow(urlBar.windowToken, 0)
+        webView.requestFocus()
+    }
+
+    private fun focusUrlBar() {
+        urlBar.requestFocus()
+        urlBar.selectAll()
+        imm().showSoftInput(urlBar, InputMethodManager.SHOW_IMPLICIT)
     }
 
     @Suppress("DEPRECATION")
@@ -333,6 +380,7 @@ class MainActivity : Activity() {
 
     private fun load(input: String) {
         val text = input.trim()
+        if (text.isEmpty()) return
         val url = when {
             text.startsWith("http://") || text.startsWith("https://") -> text
             text.contains(".") && !text.contains(" ") -> "https://$text"
@@ -343,7 +391,7 @@ class MainActivity : Activity() {
 
     private fun setCursor(on: Boolean) {
         cursorOn = on
-        cursor.visibility = if (on) View.VISIBLE else View.GONE
+        cursor.visibility = if (on && customView == null) View.VISIBLE else View.GONE
         if (on) {
             webView.requestFocus()
             moveCursor(0f, 0f)
@@ -353,28 +401,56 @@ class MainActivity : Activity() {
     }
 
     private fun moveCursor(dx: Float, dy: Float) {
-        val w = webView.width.toFloat()
-        val h = webView.height.toFloat()
+        val w = outer.width.toFloat()
+        val h = outer.height.toFloat()
         val edge = 8 * density
 
-        // En el borde: hacer scroll de la página
-        if (dy > 0 && cy >= h - edge) webView.scrollBy(0, dy.toInt() * 2)
-        if (dy < 0 && cy <= edge) webView.scrollBy(0, dy.toInt() * 2)
-        if (dx > 0 && cx >= w - edge) webView.scrollBy(dx.toInt() * 2, 0)
-        if (dx < 0 && cx <= edge) webView.scrollBy(dx.toInt() * 2, 0)
+        val wl = IntArray(2)
+        val ol = IntArray(2)
+        webView.getLocationInWindow(wl)
+        outer.getLocationInWindow(ol)
+        val webTop = (wl[1] - ol[1]).toFloat()
+
+        var moveY = dy
+
+        // Borde inferior: scroll hacia abajo
+        if (dy > 0 && cy >= h - edge) {
+            webView.scrollBy(0, (dy * 2).toInt())
+            moveY = 0f
+        }
+        // Borde superior de la página: si hay página arriba, scroll; si no, el cursor sube a la barra
+        if (dy < 0 && cy >= webTop && cy <= webTop + edge && webView.scrollY > 0) {
+            webView.scrollBy(0, (dy * 2).toInt())
+            moveY = 0f
+        }
+        if (dx > 0 && cx >= w - edge) webView.scrollBy((dx * 2).toInt(), 0)
+        if (dx < 0 && cx <= edge) webView.scrollBy((dx * 2).toInt(), 0)
 
         cx = (cx + dx).coerceIn(0f, w)
-        cy = (cy + dy).coerceIn(0f, h)
+        cy = (cy + moveY).coerceIn(0f, h)
         cursor.x = cx - cursor.width / 2f
         cursor.y = cy - cursor.height / 2f
     }
 
     private fun clickAtCursor() {
+        // ¿El cursor está sobre la barra de direcciones?
+        val ul = IntArray(2)
+        val ol = IntArray(2)
+        urlBar.getLocationInWindow(ul)
+        outer.getLocationInWindow(ol)
+        val x0 = (ul[0] - ol[0]).toFloat()
+        val y0 = (ul[1] - ol[1]).toFloat()
+        if (cx >= x0 && cx <= x0 + urlBar.width && cy >= y0 && cy <= y0 + urlBar.height) {
+            focusUrlBar()
+            return
+        }
+
+        // Si no, simular un toque sobre lo que esté debajo (botones o página)
         val t = SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, cx, cy, 0)
         val up = MotionEvent.obtain(t, t + 50, MotionEvent.ACTION_UP, cx, cy, 0)
-        webView.dispatchTouchEvent(down)
-        webView.dispatchTouchEvent(up)
+        rootLayout.dispatchTouchEvent(down)
+        rootLayout.dispatchTouchEvent(up)
         down.recycle()
         up.recycle()
     }
@@ -437,7 +513,7 @@ class MainActivity : Activity() {
                 webView.goForward(); return true
             }
             KeyEvent.KEYCODE_MENU -> {
-                urlBar.requestFocus(); return true
+                focusUrlBar(); return true
             }
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                 setCursor(!cursorOn); return true
