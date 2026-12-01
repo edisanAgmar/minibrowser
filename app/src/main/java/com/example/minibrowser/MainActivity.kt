@@ -94,14 +94,59 @@ class MainActivity : Activity() {
     // Oculta banners y cajas de anuncios comunes dentro de la página
     private val hideAdsJs = """
         (function() {
-          var css = '[id*="google_ads"],[id^="ad-"],[id^="ad_"],[class*="adsbygoogle"],' +
-            'ins.adsbygoogle,[class*="ad-banner"],[class*="ad-container"],' +
-            '[class*="popup-ad"],[id*="popunder"],[class*="sponsored"],' +
-            'iframe[src*="doubleclick"],iframe[src*="googlesyndication"]' +
-            '{display:none !important;}';
-          var st = document.createElement('style');
-          st.innerHTML = css;
-          document.head.appendChild(st);
+          if (window.__adkill) return;
+          window.__adkill = true;
+
+          // 1) Bloquear window.open desde scripts
+          try { window.open = function() { return null; }; } catch (e) {}
+
+          // 2) Ocultar banners de anuncios comunes
+          try {
+            var css = '[id*="google_ads"],[id^="ad-"],[id^="ad_"],[class*="adsbygoogle"],' +
+              'ins.adsbygoogle,[class*="ad-banner"],[class*="ad-container"],' +
+              '[class*="popup-ad"],[id*="popunder"],iframe[src*="doubleclick"],' +
+              'iframe[src*="googlesyndication"]{display:none !important;}';
+            var st = document.createElement('style');
+            st.innerHTML = css;
+            (document.head || document.documentElement).appendChild(st);
+          } catch (e) {}
+
+          // 3) Eliminar ventanas superpuestas falsas ("No soy un robot", notificaciones, etc.)
+          var re = /robot|notificaci|i am not|i'm not|verifica que|verify you/i;
+
+          function clean() {
+            try {
+              var els = document.querySelectorAll('div,section,aside,iframe,dialog,form');
+              var removed = false;
+              for (var i = 0; i < els.length; i++) {
+                var el = els[i];
+                var cs = getComputedStyle(el);
+                if (cs.position !== 'fixed') continue;
+                if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+                if (el.querySelector('video')) continue;
+                var r = el.getBoundingClientRect();
+                if (r.right <= 0 || r.left >= window.innerWidth) continue;
+                var z = parseInt(cs.zIndex) || 0;
+                var big = r.width >= window.innerWidth * 0.9 && r.height >= window.innerHeight * 0.9;
+                var txt = (el.innerText || '').substring(0, 500);
+                if (re.test(txt) || (big && z >= 1000)) {
+                  el.remove();
+                  removed = true;
+                }
+              }
+              if (removed) {
+                if (document.body) document.body.style.overflow = '';
+                document.documentElement.style.overflow = '';
+              }
+            } catch (e) {}
+          }
+
+          setInterval(clean, 500);
+          try {
+            new MutationObserver(clean).observe(document.documentElement,
+              { childList: true, subtree: true });
+          } catch (e) {}
+          clean();
         })();
     """.trimIndent()
 
@@ -155,6 +200,16 @@ class MainActivity : Activity() {
                         )
                     }
                     return null
+                }
+
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    view.evaluateJavascript(hideAdsJs, null)
+                }
+
+                override fun onPageCommitVisible(view: WebView, url: String) {
+                    super.onPageCommitVisible(view, url)
+                    view.evaluateJavascript(hideAdsJs, null)
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
