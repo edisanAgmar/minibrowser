@@ -15,12 +15,14 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Toast
+import java.io.ByteArrayInputStream
 
 /*
  * ===== SETUP =====
@@ -69,6 +71,40 @@ class MainActivity : Activity() {
     private lateinit var urlBar: EditText
     private lateinit var cursor: CursorView
 
+    // Dominios de anuncios y rastreadores que se bloquean (puedes agregar más)
+    private val blockedHosts = setOf(
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "adservice.google.com", "google-analytics.com", "googletagmanager.com",
+        "adnxs.com", "adsrvr.org", "taboola.com", "outbrain.com", "criteo.com",
+        "popads.net", "popcash.net", "propellerads.com", "onclickads.net",
+        "exoclick.com", "juicyads.com", "trafficjunky.com", "adsterra.com",
+        "adcash.com", "revcontent.com", "mgid.com", "pubmatic.com",
+        "rubiconproject.com", "openx.net", "amazon-adsystem.com",
+        "moatads.com", "scorecardresearch.com", "yandex.ru", "hotjar.com",
+        "clickadu.com", "hilltopads.net", "richpush.co", "monetag.com",
+        "a-ads.com", "ad-maven.com", "admaven.com", "bidvertiser.com"
+    )
+
+    private fun isBlocked(host: String?): Boolean {
+        if (host == null) return false
+        val h = host.lowercase()
+        return blockedHosts.any { h == it || h.endsWith(".$it") }
+    }
+
+    // Oculta banners y cajas de anuncios comunes dentro de la página
+    private val hideAdsJs = """
+        (function() {
+          var css = '[id*="google_ads"],[id^="ad-"],[id^="ad_"],[class*="adsbygoogle"],' +
+            'ins.adsbygoogle,[class*="ad-banner"],[class*="ad-container"],' +
+            '[class*="popup-ad"],[id*="popunder"],[class*="sponsored"],' +
+            'iframe[src*="doubleclick"],iframe[src*="googlesyndication"]' +
+            '{display:none !important;}';
+          var st = document.createElement('style');
+          st.innerHTML = css;
+          document.head.appendChild(st);
+        })();
+    """.trimIndent()
+
     private var cursorOn = false
     private var cx = 0f
     private var cy = 0f
@@ -97,13 +133,33 @@ class MainActivity : Activity() {
             settings.domStorageEnabled = true
             settings.loadWithOverviewMode = true
             settings.useWideViewPort = true
+            // Bloquear ventanas emergentes
+            settings.javaScriptCanOpenWindowsAutomatically = false
+            settings.setSupportMultipleWindows(false)
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView, request: WebResourceRequest
-                ): Boolean = false
+                ): Boolean {
+                    val uri = request.url
+                    // Bloquear esquemas raros (intent://, market://) y dominios de anuncios
+                    if (uri.scheme != "http" && uri.scheme != "https") return true
+                    return isBlocked(uri.host)
+                }
+
+                override fun shouldInterceptRequest(
+                    view: WebView, request: WebResourceRequest
+                ): WebResourceResponse? {
+                    if (isBlocked(request.url.host)) {
+                        return WebResourceResponse(
+                            "text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+                    return null
+                }
 
                 override fun onPageFinished(view: WebView, url: String) {
                     urlBar.setText(url)
+                    view.evaluateJavascript(hideAdsJs, null)
                 }
             }
             isFocusable = true
