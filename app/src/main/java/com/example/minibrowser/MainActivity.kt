@@ -3,6 +3,7 @@ package com.example.minibrowser
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Canvas
 import android.graphics.Color
@@ -15,6 +16,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -161,6 +163,10 @@ class MainActivity : Activity() {
         })();
     """.trimIndent()
 
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private lateinit var fullscreenContainer: FrameLayout
+
     private var cursorOn = false
     private var cx = 0f
     private var cy = 0f
@@ -239,6 +245,16 @@ class MainActivity : Activity() {
                     view.evaluateJavascript(hideAdsJs, null)
                 }
             }
+            // Pantalla completa para videos
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+                    showCustom(view, callback)
+                }
+
+                override fun onHideCustomView() {
+                    hideCustom()
+                }
+            }
             isFocusable = true
             isFocusableInTouchMode = true
         }
@@ -255,7 +271,16 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(frame, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        setContentView(root)
+        fullscreenContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+        }
+        val outer = FrameLayout(this)
+        outer.addView(root, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        outer.addView(fullscreenContainer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        setContentView(outer)
 
         // Centrar el cursor cuando el layout esté listo
         frame.post {
@@ -268,6 +293,42 @@ class MainActivity : Activity() {
 
         if (savedInstanceState != null) webView.restoreState(savedInstanceState)
         else load("https://www.google.com")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun showCustom(view: View, callback: WebChromeClient.CustomViewCallback) {
+        if (customView != null) {
+            callback.onCustomViewHidden()
+            return
+        }
+        customView = view
+        customViewCallback = callback
+        fullscreenContainer.addView(view, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        fullscreenContainer.visibility = View.VISIBLE
+        cursor.visibility = View.GONE
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+            View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        )
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    @Suppress("DEPRECATION")
+    private fun hideCustom() {
+        val v = customView ?: return
+        fullscreenContainer.removeView(v)
+        fullscreenContainer.visibility = View.GONE
+        customView = null
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        if (cursorOn) cursor.visibility = View.VISIBLE
     }
 
     private fun load(input: String) {
@@ -321,6 +382,9 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
 
+        // En pantalla completa, las teclas van directo al video
+        if (customView != null) return super.dispatchKeyEvent(event)
+
         // Con la barra de URL enfocada, el teclado funciona normal
         if (urlBar.hasFocus()) {
             if (code == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
@@ -357,6 +421,13 @@ class MainActivity : Activity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (customView != null) {
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                hideCustom()
+                return true
+            }
+            return super.onKeyDown(keyCode, event)
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_BACK,
             KeyEvent.KEYCODE_MEDIA_REWIND -> if (webView.canGoBack()) {
