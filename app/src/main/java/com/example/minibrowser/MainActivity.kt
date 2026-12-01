@@ -121,7 +121,8 @@ class MainActivity : Activity() {
             var css = '[id*="google_ads"],[id^="ad-"],[id^="ad_"],[class*="adsbygoogle"],' +
               'ins.adsbygoogle,[class*="ad-banner"],[class*="ad-container"],' +
               '[class*="popup-ad"],[id*="popunder"],iframe[src*="doubleclick"],' +
-              'iframe[src*="googlesyndication"]{display:none !important;}';
+              'iframe[src*="googlesyndication"]{display:none !important;}' +
+              'video{object-fit:contain !important;}';
             var st = document.createElement('style');
             st.innerHTML = css;
             (document.head || document.documentElement).appendChild(st);
@@ -156,7 +157,24 @@ class MainActivity : Activity() {
             } catch (e) {}
           }
 
-          setInterval(clean, 500);
+          function fixFrames() {
+            try {
+              var fr = document.querySelectorAll('iframe');
+              for (var i = 0; i < fr.length; i++) {
+                try {
+                  var d = fr[i].contentDocument;
+                  if (d && !d.__vfix) {
+                    d.__vfix = true;
+                    var s2 = d.createElement('style');
+                    s2.innerHTML = 'video{object-fit:contain !important;}';
+                    (d.head || d.documentElement).appendChild(s2);
+                  }
+                } catch (e) {}
+              }
+            } catch (e) {}
+          }
+
+          setInterval(function() { clean(); fixFrames(); }, 500);
           try {
             new MutationObserver(clean).observe(document.documentElement,
               { childList: true, subtree: true });
