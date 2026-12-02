@@ -122,7 +122,7 @@ class MainActivity : Activity() {
               'ins.adsbygoogle,[class*="ad-banner"],[class*="ad-container"],' +
               '[class*="popup-ad"],[id*="popunder"],iframe[src*="doubleclick"],' +
               'iframe[src*="googlesyndication"]{display:none !important;}' +
-              'video{object-fit:contain !important;}';
+              'video{object-fit:contain !important;transform:none !important;}';
             var st = document.createElement('style');
             st.innerHTML = css;
             (document.head || document.documentElement).appendChild(st);
@@ -132,6 +132,7 @@ class MainActivity : Activity() {
 
           function clean() {
             try {
+              if (document.fullscreenElement || document.webkitFullscreenElement) return;
               var els = document.querySelectorAll('div,section,aside,iframe,dialog,form');
               var removed = false;
               for (var i = 0; i < els.length; i++) {
@@ -166,7 +167,7 @@ class MainActivity : Activity() {
                   if (d && !d.__vfix) {
                     d.__vfix = true;
                     var s2 = d.createElement('style');
-                    s2.innerHTML = 'video{object-fit:contain !important;}';
+                    s2.innerHTML = 'video{object-fit:contain !important;transform:none !important;}';
                     (d.head || d.documentElement).appendChild(s2);
                   }
                 } catch (e) {}
